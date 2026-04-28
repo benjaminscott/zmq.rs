@@ -2,9 +2,6 @@ mod error;
 mod host;
 mod transport;
 
-use once_cell::sync::Lazy;
-use regex::Regex;
-
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,9 +12,6 @@ pub use host::Host;
 pub use transport::Transport;
 
 pub type Port = u16;
-
-static TRANSPORT_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([[:lower:]]+)://(.+)$").unwrap());
-static HOST_PORT_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(.+):(\d+)$").unwrap());
 
 /// Represents a ZMQ Endpoint.
 ///
@@ -61,35 +55,31 @@ impl FromStr for Endpoint {
     type Err = EndpointError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let caps = TRANSPORT_REGEX
-            .captures(s)
-            .ok_or(EndpointError::Syntax("Could not parse transport"))?;
-        let transport: &str = caps.get(1).unwrap().into();
-        let transport: Transport = transport.parse()?;
-        let address = caps.get(2).unwrap().as_str();
+        let Some((transport, address)) = s.split_once("://") else { return Err(EndpointError::Syntax("Could not parse endpoint")) };
 
-        fn extract_host_port(address: &str) -> Result<(Host, Port), EndpointError> {
-            let caps = HOST_PORT_REGEX
-                .captures(address)
-                .ok_or(EndpointError::Syntax("Could not parse host and port"))?;
-            let host = caps.get(1).unwrap().as_str();
-            let port = caps.get(2).unwrap().as_str();
-            let port: Port = port
-                .parse()
-                .map_err(|_e| EndpointError::Syntax("Port must be a u16 but was out of range"))?;
-
-            let host: Host = host.parse()?;
-            Ok((host, port))
-        }
+        let Ok(transport) = transport.parse() else {
+            if transport.len() == 0 {
+                return Err(EndpointError::Syntax("Missing transport"));
+            } else if transport != transport.to_lowercase() {
+                return Err(EndpointError::Syntax("Mixed case transport"));
+            } else {
+                return Err(EndpointError::UnknownTransport(transport.into()));
+            }
+        };
 
         let endpoint = match transport {
             Transport::Tcp => {
-                let (host, port) = extract_host_port(address)?;
+                let Some((host, port)) = address.rsplit_once(":") else { return Err(EndpointError::Syntax("Could not parse TCP address")) };
+
+                let host: Host = host.parse()?;
+
+                let Ok(port) = port.parse() else { return Err(EndpointError::Syntax("Could not parse port")) };
+
                 Endpoint::Tcp(host, port)
             }
             Transport::Ipc => {
-                let path: PathBuf = address.to_string().into();
-                Endpoint::Ipc(Some(path))
+                let path_buf = PathBuf::from(address);
+                Endpoint::Ipc(Some(path_buf))
             }
         };
 
@@ -146,6 +136,8 @@ mod private {
 
 #[cfg(test)]
 mod tests {
+    use once_cell::sync::Lazy;
+
     use super::*;
 
     static PAIRS: Lazy<Vec<(Endpoint, &'static str)>> = Lazy::new(|| {
